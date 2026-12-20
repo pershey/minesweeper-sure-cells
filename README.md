@@ -7,7 +7,10 @@
 Counts the sure mines and sure-safe cells of partial Minesweeper boards with exactly M mines.
 Forced digits are settled first; each group of unknown cells that shares no digit with another is then
 solved by a dynamic program over its cells, whose state is the packed remaining need of every digit
-(equal states merge, so the work follows the number of states, not of placements). The groups' mine
+(equal states merge, so the work follows the number of states, not of placements). The cell order of
+a large group is picked among row order, column order and three greedy orders (next the cell that
+opens the fewest new digits and closes the most) by an estimate of the number of states; a group of
+one digit needs no search. The groups' mine
 counts are combined with the cells next to no digit under exactly M, and a backward pass marks which
 cells can be a mine or safe.
 

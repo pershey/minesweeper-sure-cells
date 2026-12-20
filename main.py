@@ -18,8 +18,11 @@ Method:
      can be a mine and whether it can be safe in some placement whose group
      count is allowed.
 """
+import gc
 import os
 import sys
+
+gc.disable()
 
 
 def conv(a, b):
@@ -32,24 +35,108 @@ def conv(a, b):
     return r
 
 
+def greedy(cells, cons, cof, start):
+    """Next comes, among the unplaced cells of the open digits, the one that
+    opens the fewest new digits and closes the most."""
+    left = [len(cs) for cs, _ in cons]
+    opened = [False] * len(cons)
+    rem = set(cells)
+    cand = set()
+    order = []
+    rest = sorted(cells)
+    ri = 0
+    best = start
+    while True:
+        rem.discard(best)
+        cand.discard(best)
+        order.append(best)
+        for j in cof[best]:
+            left[j] -= 1
+            if not opened[j]:
+                opened[j] = True
+                for x in cons[j][0]:
+                    if x in rem:
+                        cand.add(x)
+        if not rem:
+            return order
+        if cand:
+            bk = None
+            for c in cand:
+                k = 0
+                w = 0
+                for j in cof[c]:
+                    if not opened[j]:
+                        k += 1
+                    else:
+                        w -= 1
+                        if left[j] == 1:
+                            k -= 1
+                key = (k, w, c)
+                if bk is None or key < bk:
+                    bk = key
+                    best = c
+        else:
+            while rest[ri] not in rem:
+                ri += 1
+            best = rest[ri]
+
+
+def estimate(order, cof, need, size, cap):
+    """Sum over positions of the product, over open digits, of the number of
+    mine counts the digit's placed cells can hold."""
+    placed = [0] * len(need)
+    val = [1] * len(need)
+    prod = 1
+    tot = 0
+    for c in order:
+        for j in cof[c]:
+            p = placed[j] + 1
+            placed[j] = p
+            L = size[j]
+            if p < L:
+                v = min(p, need[j], L - need[j], L - p) + 1
+            else:
+                v = 1
+            prod = prod // val[j] * v
+            val[j] = v
+        tot += prod
+        if cap is not None and tot >= cap:
+            return None
+    return tot
+
+
 def solve_group(cells, cons):
     """cells: list of cell ids; cons: list of (cell tuple, need).
 
     Returns (reach, run) where reach is the mask of reachable mine counts and
     run(allowed) returns (sure_mines, sure_safe) for the allowed counts."""
     n = len(cells)
-    # Pick the cell order with the smaller frontier: by row or by column.
-    best = None
-    for key in (lambda c: c, lambda c: ((c & 15), c >> 4)):
-        order = sorted(cells, key=key)
-        pos = {c: i for i, c in enumerate(order)}
-        cost = 0
-        for cs, _ in cons:
-            ps = [pos[c] for c in cs]
-            cost += max(ps) - min(ps)
-        if best is None or cost < best[0]:
-            best = (cost, order, pos)
-    _, order, pos = best
+    cof = {}
+    for j, (cs, _) in enumerate(cons):
+        for c in cs:
+            if c in cof:
+                cof[c].append(j)
+            else:
+                cof[c] = [j]
+    if n <= 14:
+        order = sorted(cells)
+    else:
+        # Candidate orders: by row, by column, and two greedy ones (next the
+        # cell that closes the most digits and opens the fewest). The one with
+        # the fewest estimated states is used.
+        byrow = sorted(cells)
+        bycol = sorted(cells, key=lambda c: ((c & 15), c >> 4))
+        cands = [byrow, bycol, greedy(cells, cons, cof, byrow[0]),
+                 greedy(cells, cons, cof, byrow[-1]), greedy(cells, cons, cof, bycol[0])]
+        need = [v for _, v in cons]
+        size = [len(cs) for cs, _ in cons]
+        best = None
+        for od in cands:
+            e = estimate(od, cof, need, size, best)
+            if e is not None and (best is None or e < best):
+                best = e
+                order = od
+    pos = {c: i for i, c in enumerate(order)}
 
     inc = [0] * n
     guard = [0] * n
@@ -127,34 +214,31 @@ def solve_group(cells, cons):
     return reach, run
 
 
+def no_sure(allowed):
+    return 0, 0
+
+
 def solve(R, C, M, rows):
-    # Cell id: r * 16 + c.
-    state = {}
+    # Cell id: (r + 1) * 16 + (c + 1); a border of '#' all round, so the
+    # eight neighbours of a cell never need a bounds check.
+    pad = b'#' * 16
+    flat = pad + b''.join(b'#' + row + b'#' * (15 - C) for row in rows) + pad
+    unknown = []
     digits = []
-    for r in range(R):
-        row = rows[r]
-        for c in range(C):
-            ch = row[c]
-            if ch == '?':
-                state[r * 16 + c] = -1
-            else:
-                digits.append((r, c, ord(ch) - 48))
-    unknown_total = len(state)
-    if not unknown_total:
+    for i, ch in enumerate(flat):
+        if ch == 63:
+            unknown.append(i)
+        elif 48 <= ch <= 56:
+            digits.append(i)
+    if not unknown:
         return 0, 0
+    state = dict.fromkeys(unknown, -1)
     cons = []
-    for r, c, v in digits:
-        nb = []
-        for rr in (r - 1, r, r + 1):
-            if 0 <= rr < R:
-                base = rr * 16
-                for cc in (c - 1, c, c + 1):
-                    if 0 <= cc < C:
-                        cid = base + cc
-                        if cid in state:
-                            nb.append(cid)
+    for x in digits:
+        nb = [q for q in (x - 17, x - 16, x - 15, x - 1, x + 1, x + 15, x + 16, x + 17)
+              if flat[q] == 63]
         if nb:
-            cons.append((nb, v))
+            cons.append((nb, flat[x] - 48))
 
     # 1. Settle the forced digits until nothing changes.
     fixed_mines = 0
@@ -229,7 +313,12 @@ def solve(R, C, M, rows):
 
     solved = []
     for root, cells in groups.items():
-        solved.append(solve_group(cells, gcons[root]))
+        gc_ = gcons[root]
+        if len(gc_) == 1:
+            # One digit, 0 < need < its cells: every cell can be either.
+            solved.append((1 << gc_[0][1], no_sure))
+        else:
+            solved.append(solve_group(cells, gc_))
 
     k = len(solved)
     pre = [1] * (k + 1)
@@ -288,7 +377,7 @@ def solve_all(data):
         C = int(tok[p + 1])
         M = int(tok[p + 2])
         p += 3
-        rows = [tok[p + i].decode() for i in range(R)]
+        rows = tok[p:p + R]
         p += R
         m, s = solve(R, C, M, rows)
         out.append("%d %d\n" % (m, s))
@@ -311,6 +400,9 @@ def main():
                 fh.write(res)
     else:
         sys.stdout.write(solve_all(sys.stdin.buffer.read()))
+        sys.stdout.flush()
+    # Skip the interpreter's teardown: every file is written and closed.
+    os._exit(0)
 
 
 if __name__ == "__main__":
