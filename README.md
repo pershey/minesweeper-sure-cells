@@ -14,6 +14,9 @@ cells can be a mine or safe.
 `tools/` holds the checkers used in development: a try-every-placement solver for small boards, a
 separate depth-first solver, a seeded board generator and a comparison script.
 
+Keep main.py and frontier.py together. At startup, main.py reads the component solver
+from frontier.py in its own directory. The solver compares row and column order for each group.
+
 ## Run it
 
 ```sh
